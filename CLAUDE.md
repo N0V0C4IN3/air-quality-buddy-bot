@@ -126,3 +126,16 @@ drift check on Postgres.
   plain-http URL, and that failure would take down every chart card, not just the button —
   so `reporter-bot/config.py` rejects it at boot and an unset value simply hides the button.
 - **Config is parsed once, at boot.** Each service's `Settings.load()` reads its whole environment and raises `ConfigError` on a missing required value. Don't reach for `os.getenv` elsewhere — add the field to `Settings`.
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on this repo, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root (neither exists yet; they get created when first needed). See `docs/agents/domain.md`.
