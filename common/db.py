@@ -50,6 +50,11 @@ class Chat(Base):
     chart_theme: Mapped[str] = mapped_column(
         String(16), nullable=False, default="light", server_default="light"
     )
+    # The chat's live card: the latest status card, which reporter-bot edits in
+    # place as readings arrive. Null when there is none to keep current.
+    live_card_message_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
+    )
 
 # ---------- Database / Unit of Work ----------
 class Database:
@@ -435,6 +440,33 @@ class ChatRepository:
         chat = self._get_or_create(chat_id)
         chat.chart_theme = theme
         return chat
+
+    def set_live_card(self, chat_id: str, message_id: int) -> Chat:
+        """Does not commit; the owning `Database.session()` block does."""
+        chat = self._get_or_create(chat_id)
+        chat.live_card_message_id = message_id
+        return chat
+
+    def release_live_card(self, chat_id: str, message_id: int) -> None:
+        """Clear the live card, but only if it is still `message_id`: a newer
+        card made live meanwhile must not be forgotten along with the old one."""
+        (
+            self.session.query(Chat)
+            .filter_by(chat_id=str(chat_id), live_card_message_id=message_id)
+            .update({Chat.live_card_message_id: None})
+        )
+
+    def get_live_card(self, chat_id: str) -> Optional[int]:
+        chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()
+        return chat.live_card_message_id if chat else None
+
+    def get_live_cards(self) -> dict[str, int]:
+        rows = (
+            self.session.query(Chat.chat_id, Chat.live_card_message_id)
+            .filter(Chat.live_card_message_id.isnot(None))
+            .all()
+        )
+        return {cid: mid for cid, mid in rows}
 
     def _get_or_create(self, chat_id: str) -> Chat:
         chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()

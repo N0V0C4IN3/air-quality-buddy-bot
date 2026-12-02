@@ -133,6 +133,7 @@ WEB_PORT=8080
 # bot setup
 ENABLE_ALERTS=true
 ALERT_COOLDOWN_SECONDS=1800   # same level stays quiet for this long; warn->err always gets through
+LIVE_CARD_REFRESH_SECONDS=300 # edit each chat's latest status card in place this often (silent); 0 = off, else >= 60
 
 # housekeeper setup
 PRUNE_ENABLED=true

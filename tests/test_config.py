@@ -31,6 +31,7 @@ ALL_KEYS = set(SENSOR_ENV) | set(REPORTER_ENV) | {
     "TIMEZONE", "AQ_ROUTING_KEYS", "REDIS_PORT", "ENABLE_ALERTS", "DRY_RUN",
     "SDS011_PORT", "ALERT_COOLDOWN_SECONDS", "PM25_WARN", "PM10_WARN",
     "PM25_ERR", "PM10_ERR", "RABBITMQ_PORT", "AMQP_PREFETCH", "READ_INTERVAL_SECONDS",
+    "LIVE_CARD_REFRESH_SECONDS",
 }
 
 
@@ -158,3 +159,27 @@ def test_unknown_timezone_is_rejected(monkeypatch):
 def test_alerts_can_be_switched_off(monkeypatch):
     cfg = load("reporter-bot", monkeypatch, {**REPORTER_ENV, "ENABLE_ALERTS": "false"})
     assert cfg.settings.enable_alerts is False
+
+
+# ---------- live card refresh ----------
+
+def test_live_cards_refresh_every_five_minutes_by_default(monkeypatch):
+    cfg = load("reporter-bot", monkeypatch, REPORTER_ENV)
+    assert cfg.settings.live_card_refresh_seconds == 300
+
+
+def test_live_card_refresh_can_be_set(monkeypatch):
+    env = {**REPORTER_ENV, "LIVE_CARD_REFRESH_SECONDS": "600"}
+    assert load("reporter-bot", monkeypatch, env).settings.live_card_refresh_seconds == 600
+
+
+def test_zero_turns_the_live_card_refresh_off(monkeypatch):
+    env = {**REPORTER_ENV, "LIVE_CARD_REFRESH_SECONDS": "0"}
+    assert load("reporter-bot", monkeypatch, env).settings.live_card_refresh_seconds == 0
+
+
+@pytest.mark.parametrize("raw", ["30", "-5", "five", "1.5"])
+def test_an_unusable_live_card_refresh_is_rejected(monkeypatch, raw):
+    env = {**REPORTER_ENV, "LIVE_CARD_REFRESH_SECONDS": raw}
+    with pytest.raises(Exception, match="LIVE_CARD_REFRESH_SECONDS"):
+        load("reporter-bot", monkeypatch, env)

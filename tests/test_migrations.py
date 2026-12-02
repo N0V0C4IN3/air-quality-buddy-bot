@@ -29,7 +29,9 @@ def test_upgrade_head_builds_the_schema(alembic):
     cfg, db_path = alembic
     command.upgrade(cfg, "head")
 
-    assert set(columns(db_path, "chats")) == {"chat_id", "is_subscribed", "chart_theme"}
+    assert set(columns(db_path, "chats")) == {
+        "chat_id", "is_subscribed", "chart_theme", "live_card_message_id",
+    }
 
 
 def test_chart_theme_backfills_existing_rows(alembic):
@@ -131,3 +133,29 @@ def test_readings_survives_a_repeated_upgrade(alembic):
     command.upgrade(cfg, "head")
     command.upgrade(cfg, "head")
     assert set(columns(db_path, "readings")) == READING_COLUMNS
+
+
+# ---------- live card ----------
+
+BEFORE_LIVE_CARD = "a1292fda24f3"
+
+
+def test_live_card_starts_empty_on_existing_chats(alembic):
+    """No chat has a live card until it is next sent a status card."""
+    cfg, db_path = alembic
+    command.upgrade(cfg, BEFORE_LIVE_CARD)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO chats (chat_id, is_subscribed) VALUES ('7', 1)")
+
+    command.upgrade(cfg, "head")
+
+    with sqlite3.connect(db_path) as conn:
+        assert list(conn.execute("SELECT live_card_message_id FROM chats")) == [(None,)]
+
+
+def test_live_card_downgrade_removes_only_its_column(alembic):
+    cfg, db_path = alembic
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, BEFORE_LIVE_CARD)
+
+    assert set(columns(db_path, "chats")) == {"chat_id", "is_subscribed", "chart_theme"}
