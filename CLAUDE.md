@@ -72,7 +72,10 @@ drift check on Postgres.
   and every `LIVE_CARD_REFRESH_SECONDS` (default 300, 0 = off) `live_cards.py` edits it
   into a fresh render. An edit never notifies, which is the point. A window tap freezes
   the card on that view: it is released *before* the edit, and the refresher re-checks
-  liveness after rendering, so a pass cannot paint Status back over the view. One render
+  liveness after rendering and after a 429. That narrows the race with a refresh pass but
+  does not close it - a tap whose edit is in flight alongside a refresh's can still land
+  first and leave Status on a card that is no longer live; tapping Status again recovers.
+  So can a window edit that fails after the release. One render
   and one upload per theme per pass, as with alerts. Telegram never says a message was
   deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a
   401 is the bot's token and is not. A quiet sensor cannot turn a photo into the text
