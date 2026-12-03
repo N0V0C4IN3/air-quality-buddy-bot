@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from live_cards import CardGone, LiveCardRefresher, LiveCards
+from live_cards import CardGone, FloodWait, LiveCardRefresher, LiveCards
 
 
 @pytest.fixture
@@ -91,11 +91,15 @@ class FakeTelegram:
         return file_id or f"file:{theme}"
 
 
-def refresher(cards, tg, themes=None):
-    themes = themes or {}
+async def no_wait(seconds):
+    return None
+
+
+def refresher(cards, tg, themes=None, edit=None, sleep=no_wait):
+    themes = themes if themes is not None else {}
     return LiveCardRefresher(
-        cards, lambda ids: {cid: themes.get(cid, "light") for cid in ids},
-        tg.render, tg.edit, pause=0,
+        cards, lambda cid: themes.get(cid, "light"),
+        tg.render, edit or tg.edit, pause=0, sleep=sleep,
     )
 
 
@@ -172,11 +176,147 @@ def test_a_card_moved_off_status_mid_pass_is_left_alone(cards):
         cards.release(2, 20)
         return await FakeTelegram.render(tg, theme)
 
-    r = LiveCardRefresher(cards, lambda ids: {i: "light" for i in ids},
-                          render_then_tap, tg.edit, pause=0)
+    r = LiveCardRefresher(cards, lambda cid: "light", render_then_tap, tg.edit, pause=0)
     asyncio.run(r.refresh_once())
 
     assert [c for c, *_ in tg.edits] == [1]
+
+
+def test_a_theme_tap_during_the_pass_is_drawn_in_the_new_theme(cards):
+    """The theme is read at each card, not once at the start of the pass."""
+    cards.mark(1, 10)
+    cards.mark(2, 20)
+    themes = {}
+    tg = FakeTelegram()
+
+    async def edit_then_switch(chat_id, *args):
+        # The user switches chat 2 to dark while chat 1 is being edited.
+        themes[2] = "dark"
+        return await tg.edit(chat_id, *args)
+
+    asyncio.run(refresher(cards, tg, themes, edit=edit_then_switch).refresh_once())
+
+    assert {c: theme for c, _, theme, *_ in tg.edits} == {1: "light", 2: "dark"}
+
+
+# ---------- flood control ----------
+
+def test_flood_control_is_waited_out_once_then_retried(cards):
+    cards.mark(1, 10)
+    tg = FakeTelegram()
+    waits, floods = [], [FloodWait(3)]
+
+    async def flooded_once(*args):
+        if floods:
+            raise floods.pop()
+        return await tg.edit(*args)
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    r = refresher(cards, tg, edit=flooded_once, sleep=sleep)
+    assert asyncio.run(r.refresh_once()) == 1
+    assert waits == [3]
+    assert cards.all() == {1: 10}
+
+
+def test_a_second_flood_wait_leaves_the_card_for_the_next_pass(cards):
+    cards.mark(1, 10)
+    cards.mark(2, 20)
+    tg = FakeTelegram(fail={1: FloodWait(1)})
+
+    assert asyncio.run(refresher(cards, tg).refresh_once()) == 1
+    assert cards.all() == {1: 10, 2: 20}
+
+
+def test_a_card_tapped_off_status_during_the_wait_is_left_alone(cards):
+    cards.mark(1, 10)
+    tg = FakeTelegram()
+    calls = []
+
+    async def flooded(*args):
+        calls.append(args)
+        raise FloodWait(1)
+
+    async def tap_during_wait(seconds):
+        cards.shown(1, 10, status=False)
+
+    r = refresher(cards, tg, edit=flooded, sleep=tap_during_wait)
+    assert asyncio.run(r.refresh_once()) == 0
+    assert len(calls) == 1
+
+
+# ---------- a tap and a refresh take turns ----------
+
+def test_a_refresh_waits_for_a_tap_to_record_what_it_showed(cards):
+    """The race the lock closes: a refresh that checked the card before a
+    window tap must not put Status back over the view afterwards."""
+    cards.mark(1, 10)
+    tg = FakeTelegram()
+
+    async def scenario():
+        tap_editing = asyncio.Event()
+        finish_tap = asyncio.Event()
+
+        async def tap_window_view():
+            async with cards.lock(1):
+                tap_editing.set()
+                await finish_tap.wait()          # the tap's edit is in flight
+                cards.shown(1, 10, status=False)
+
+        tap = asyncio.create_task(tap_window_view())
+        await tap_editing.wait()
+        refresh = asyncio.create_task(refresher(cards, tg).refresh_once())
+        await asyncio.sleep(0)
+        assert not tg.edits                      # blocked behind the tap
+        finish_tap.set()
+        await tap
+        return await refresh
+
+    assert asyncio.run(scenario()) == 0
+    assert tg.edits == []
+    assert cards.all() == {}
+
+
+def test_a_tap_waits_for_a_refresh_edit_in_flight(cards):
+    cards.mark(1, 10)
+    order = []
+
+    async def scenario():
+        editing = asyncio.Event()
+        finish_edit = asyncio.Event()
+
+        async def slow_edit(*args):
+            editing.set()
+            await finish_edit.wait()
+            order.append("refresh")
+            return "file"
+
+        r = LiveCardRefresher(cards, lambda cid: "light", FakeTelegram().render,
+                              slow_edit, pause=0)
+        refresh = asyncio.create_task(r.refresh_once())
+        await editing.wait()
+
+        async def tap_window_view():
+            async with cards.lock(1):
+                order.append("tap")
+                cards.shown(1, 10, status=False)
+
+        tap = asyncio.create_task(tap_window_view())
+        await asyncio.sleep(0)
+        finish_edit.set()
+        await asyncio.gather(refresh, tap)
+
+    asyncio.run(scenario())
+    assert order == ["refresh", "tap"]           # the window view lands last
+    assert cards.all() == {}
+
+
+def test_shown_records_what_an_edit_put_on_the_card(cards):
+    cards.shown(1, 10, status=True)
+    assert cards.all() == {1: 10}
+    cards.shown(1, 10, status=False)
+    assert cards.all() == {}
 
 
 def test_run_keeps_going_after_a_failed_pass(cards):
@@ -192,7 +332,7 @@ def test_run_keeps_going_after_a_failed_pass(cards):
             return 0
 
     tg = FakeTelegram()
-    r = Flaky(cards, lambda ids: {}, tg.render, tg.edit, pause=0)
+    r = Flaky(cards, lambda cid: "light", tg.render, tg.edit, pause=0)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(r.run(0))
     assert len(passes) == 3

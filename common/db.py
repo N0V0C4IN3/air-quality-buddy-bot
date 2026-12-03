@@ -460,11 +460,9 @@ class ChatRepository:
                                     chart_theme=theme)
             )
 
-    def set_live_card(self, chat_id: str, message_id: int) -> Chat:
+    def set_live_card(self, chat_id: str, message_id: int) -> None:
         """Does not commit; the owning `Database.session()` block does."""
-        chat = self._get_or_create(chat_id)
-        chat.live_card_message_id = message_id
-        return chat
+        self._get_or_create(chat_id).live_card_message_id = message_id
 
     def release_live_card(self, chat_id: str, message_id: int) -> None:
         """Clear the live card, but only if it is still `message_id`: a newer
@@ -476,8 +474,11 @@ class ChatRepository:
         )
 
     def get_live_card(self, chat_id: str) -> Optional[int]:
-        chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()
-        return chat.live_card_message_id if chat else None
+        return (
+            self.session.query(Chat.live_card_message_id)
+            .filter_by(chat_id=str(chat_id))
+            .scalar()
+        )
 
     def get_live_cards(self) -> dict[str, int]:
         rows = (

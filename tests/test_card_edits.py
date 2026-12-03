@@ -2,7 +2,7 @@
 
 Skips without aiogram, like test_markup: CI's aiogram job runs it for real.
 What it holds: an edit never sends, a card that is gone raises CardGone, flood
-control is waited out once on a fresh copy of the upload, and an error that
+control becomes FloodWait and a retry uploads a fresh copy, and an error that
 is the bot's own (a bad token) is not mistaken for a deleted card.
 """
 import asyncio
@@ -17,9 +17,8 @@ from aiogram.utils.exceptions import (  # noqa: E402
     BotBlocked, MessageNotModified, MessageToEditNotFound, RetryAfter, Unauthorized,
 )
 
-import card_edits  # noqa: E402
 from card_edits import edit_live_card, is_gone, photo  # noqa: E402
-from live_cards import CardGone  # noqa: E402
+from live_cards import CardGone, FloodWait  # noqa: E402
 from reports import Report  # noqa: E402
 
 
@@ -65,16 +64,8 @@ class FakeBot:
         raise AttributeError(name)
 
 
-def edit(bot, report=None, file_id=None, still_live=lambda: True):
-    return asyncio.run(edit_live_card(bot, 1, 10, report or chart_report(), None,
-                                      file_id, still_live=still_live))
-
-
-@pytest.fixture(autouse=True)
-def no_waiting(monkeypatch):
-    async def instant(_):
-        return None
-    monkeypatch.setattr(card_edits.asyncio, "sleep", instant)
+def edit(bot, report=None, file_id=None):
+    return asyncio.run(edit_live_card(bot, 1, 10, report or chart_report(), None, file_id))
 
 
 def test_an_upload_returns_the_largest_photo_file_id():
@@ -110,24 +101,22 @@ def test_a_bad_token_is_not_a_deleted_card():
         edit(FakeBot(Unauthorized("Unauthorized")))
 
 
-def test_flood_control_is_waited_out_once_on_a_fresh_upload():
+def test_flood_control_becomes_flood_wait():
+    """The refresher owns the wait, so it can let a tap in meanwhile."""
+    with pytest.raises(FloodWait) as raised:
+        edit(FakeBot(RetryAfter(7)))
+    assert raised.value.seconds == 7
+
+
+def test_a_retry_after_flood_control_uploads_a_fresh_copy():
     """aiogram closes the stream an upload wraps; the retry must not reuse it."""
     report = chart_report()
     bot = FakeBot(RetryAfter(1))
+    with pytest.raises(FloodWait):
+        edit(bot, report)
     assert edit(bot, report) == "big"
     assert len(bot.calls) == 2
     assert not report.chart.closed   # still there for the next chat of this theme
-
-
-def test_a_second_429_is_raised_for_the_next_pass():
-    with pytest.raises(RetryAfter):
-        edit(FakeBot(RetryAfter(1), RetryAfter(1)))
-
-
-def test_a_card_tapped_off_status_during_the_wait_is_left_alone():
-    bot = FakeBot(RetryAfter(1))
-    assert edit(bot, still_live=lambda: False) is None
-    assert len(bot.calls) == 1
 
 
 def test_a_quiet_sensor_goes_in_the_caption():

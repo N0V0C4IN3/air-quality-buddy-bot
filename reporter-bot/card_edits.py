@@ -8,9 +8,8 @@ stay in live_cards.py.
 """
 from __future__ import annotations
 
-import asyncio
 from io import BytesIO
-from typing import Callable, Optional
+from typing import Optional
 
 from aiogram import types
 from aiogram.utils.exceptions import (
@@ -19,7 +18,7 @@ from aiogram.utils.exceptions import (
     MigrateToChat, RetryAfter, TelegramAPIError, Unauthorized, UserDeactivated,
 )
 
-from live_cards import CardGone
+from live_cards import CardGone, FloodWait
 from reports import Report
 
 # Every way Telegram says a card can never be edited again. The bot is not
@@ -62,37 +61,30 @@ def is_gone(e: TelegramAPIError) -> bool:
 
 
 async def edit_live_card(bot, chat_id: int, message_id: int, report: Report, buttons,
-                         file_id: Optional[str], *,
-                         still_live: Callable[[], bool]) -> Optional[str]:
+                         file_id: Optional[str]) -> Optional[str]:
     """Edit one live card into `report`, silently: an edit never notifies.
 
     Returns the file_id of the photo now on the card, for the next card of the
-    same theme to reuse, or None when no photo was sent. Flood control is
-    waited out once, and the card is checked again afterwards: a tap during
-    the wait may have moved it off Status. A card that can never be edited
-    again raises `CardGone`.
+    same theme to reuse, or None when no photo was sent. Only translates
+    Telegram's answers: a card that can never be edited again raises
+    `CardGone`, a 429 raises `FloodWait`, and the refresher decides the rest.
     """
-    for attempt in (1, 2):
-        try:
-            if report.is_empty:
-                # A photo cannot be edited into the text card, so a quiet
-                # sensor is reported in the caption under the last chart.
-                await bot.edit_message_caption(
-                    chat_id=chat_id, message_id=message_id,
-                    caption=report.text, reply_markup=buttons,
-                )
-                return None
-            edited = await edit_photo(bot, chat_id, message_id, report, buttons, file_id)
-            return edited.photo[-1].file_id
-        except MessageNotModified:
+    try:
+        if report.is_empty:
+            # A photo cannot be edited into the text card, so a quiet
+            # sensor is reported in the caption under the last chart.
+            await bot.edit_message_caption(
+                chat_id=chat_id, message_id=message_id,
+                caption=report.text, reply_markup=buttons,
+            )
             return None
-        except RetryAfter as e:
-            if attempt == 2:
-                raise
-            await asyncio.sleep(e.timeout)
-            if not still_live():
-                return None
-        except TelegramAPIError as e:
-            if is_gone(e):
-                raise CardGone(str(e)) from e
-            raise
+        edited = await edit_photo(bot, chat_id, message_id, report, buttons, file_id)
+        return edited.photo[-1].file_id
+    except MessageNotModified:
+        return None
+    except RetryAfter as e:
+        raise FloodWait(e.timeout) from e
+    except TelegramAPIError as e:
+        if is_gone(e):
+            raise CardGone(str(e)) from e
+        raise

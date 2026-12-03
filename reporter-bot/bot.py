@@ -229,16 +229,15 @@ async def _show(call: types.CallbackQuery, view: View, theme: str,
         await _send(chat_id, view, report, buttons)
         return None
     message_id = call.message.message_id
-    # A window view freezes the card there. Released before the edit, so a
-    # refresh pass that runs meanwhile cannot put Status back over the view.
-    if view != STATUS:
-        live.release(chat_id, message_id)
-    # Status tapped twice within one reading draws the identical card, and
-    # Telegram refuses an edit that changes nothing: the card is current.
-    with suppress(MessageNotModified):
-        await edit_photo(bot, chat_id, message_id, report, buttons)
-    if view == STATUS:
-        live.mark(chat_id, message_id)
+    # Under the chat's lock, so a refresh cannot edit between this edit and
+    # its record. Status makes the card live; a window view freezes it there.
+    # A failed edit records nothing: the card still shows what it did.
+    async with live.lock(chat_id):
+        # Status tapped twice within one reading draws the identical card, and
+        # Telegram refuses an edit that changes nothing: the card is current.
+        with suppress(MessageNotModified):
+            await edit_photo(bot, chat_id, message_id, report, buttons)
+        live.shown(chat_id, message_id, status=view == STATUS)
     return None
 
 
@@ -428,14 +427,11 @@ async def _edit_live_card(chat_id: int, message_id: int, theme: str,
                           report: Report, file_id: Optional[str]) -> Optional[str]:
     buttons = card_buttons(chat_id, STATUS, theme=theme,
                            subscribed=subs.is_subscribed(chat_id))
-    return await edit_live_card(
-        bot, chat_id, message_id, report, buttons, file_id,
-        still_live=lambda: live.is_live(chat_id, message_id),
-    )
+    return await edit_live_card(bot, chat_id, message_id, report, buttons, file_id)
 
 
 refresher = LiveCardRefresher(
-    live, subs.themes, lambda theme: render(STATUS, theme), _edit_live_card,
+    live, subs.theme, lambda theme: render(STATUS, theme), _edit_live_card,
 )
 
 
