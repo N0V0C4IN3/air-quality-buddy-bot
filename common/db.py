@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     create_engine, String, Float, DateTime, BigInteger, Boolean, Integer,
-    case, cast, func,
+    case, cast, func, insert,
 )
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Mapped, mapped_column
 
@@ -442,11 +442,23 @@ class ChatRepository:
             found.update({cid: theme for cid, theme in rows})
         return found
 
-    def set_theme(self, chat_id: str, theme: str) -> Chat:
-        """Does not commit; the owning `Database.session()` block does."""
-        chat = self._get_or_create(chat_id)
-        chat.chart_theme = theme
-        return chat
+    def set_theme(self, chat_id: str, theme: str) -> None:
+        """Does not commit; the owning `Database.session()` block does.
+
+        Touches only its own column, like `get_theme`: web-api writes this and
+        never migrates, so loading the whole row would fail on a chats column
+        a migration it has not seen yet added.
+        """
+        updated = (
+            self.session.query(Chat)
+            .filter_by(chat_id=str(chat_id))
+            .update({Chat.chart_theme: theme})
+        )
+        if not updated:
+            self.session.execute(
+                insert(Chat).values(chat_id=str(chat_id), is_subscribed=False,
+                                    chart_theme=theme)
+            )
 
     def set_live_card(self, chat_id: str, message_id: int) -> Chat:
         """Does not commit; the owning `Database.session()` block does."""

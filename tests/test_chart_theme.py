@@ -63,3 +63,34 @@ def test_existing_rows_default_to_light(db):
         ChatRepository(s).upsert(99, True)
     with db.session() as s:
         assert ChatRepository(s).get_theme(99) == LIGHT
+
+
+# ---------- a database the running code is ahead of ----------
+
+def test_theme_reads_and_writes_survive_an_unmigrated_chats_table(tmp_path):
+    """web-api never migrates. Right after a deploy, until reporter-bot has run
+    `alembic upgrade`, the chats table lacks whatever column the model just
+    gained - and reading or saving a theme must not depend on it."""
+    import sqlite3
+
+    from common.db import ChatRepository, Database
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE chats (chat_id VARCHAR PRIMARY KEY,"
+                     " is_subscribed BOOLEAN NOT NULL,"
+                     " chart_theme VARCHAR(16) NOT NULL DEFAULT 'light')")
+        conn.execute("INSERT INTO chats (chat_id, is_subscribed) VALUES ('7', 1)")
+    db = Database(url=f"sqlite:///{path}")
+
+    with db.session() as s:
+        ChatRepository(s).set_theme("7", "dark")   # existing chat
+        ChatRepository(s).set_theme("8", "dark")   # new chat
+    with db.session() as s:
+        repo = ChatRepository(s)
+        assert repo.get_theme("7") == "dark"
+        assert repo.get_theme("8") == "dark"
+        assert repo.get_theme("9") == "light"
+    with sqlite3.connect(path) as conn:
+        assert list(conn.execute(
+            "SELECT chat_id, is_subscribed FROM chats ORDER BY chat_id")) == [("7", 1), ("8", 0)]
