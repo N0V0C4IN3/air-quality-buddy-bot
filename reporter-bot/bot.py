@@ -10,20 +10,19 @@ from aiogram import Bot, Dispatcher, executor, types
 from aiogram.dispatcher.middlewares import BaseMiddleware
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiogram.utils.exceptions import (
-    BotBlocked, BotKicked, CantInitiateConversation, ChatNotFound,
-    MessageCantBeDeleted, MessageCantBeEdited, MessageIdInvalid, MessageNotModified,
-    MessageToDeleteNotFound, MessageToEditNotFound, RetryAfter, UserDeactivated,
+    MessageCantBeDeleted, MessageNotModified, MessageToDeleteNotFound,
 )
 
 from common.alerts import Alert
 from common.db import Database
 
+from card_edits import edit_live_card, edit_photo, photo
 from config import settings
 from consumer import AsyncConsumer
 from html_helpers import info_text
 import callbacks
 from keyboard_layout import other_theme
-from live_cards import CardGone, LiveCardRefresher, LiveCards
+from live_cards import LiveCardRefresher, LiveCards
 from markup import card_markup, info_markup
 from reports import STATUS, ReadingReports, Report, View, Window
 from subscriber_cache import RedisSubscriberCache
@@ -114,24 +113,18 @@ def card_buttons(chat_id: int, on: Optional[View], *, theme: str, subscribed: bo
     return card_markup(on, theme=theme, subscribed=subscribed, dashboard_url=url)
 
 
-def _photo(report: Report) -> types.InputFile:
-    report.chart.seek(0)
-    return types.InputFile(report.chart, filename=report.chart.name)
-
-
-async def _send(chat_id: int, view: Optional[View], report: Report,
-                buttons) -> types.Message:
+async def _send(chat_id: int, view: Optional[View], report: Report, buttons) -> None:
     """A card with nothing to draw goes out as text, still with the buttons,
     so the chat is never left without a menu. A status chart becomes the
     chat's live card."""
     if report.is_empty:
-        return await bot.send_message(chat_id, report.text, reply_markup=buttons,
-                                      disable_web_page_preview=True)
-    sent = await bot.send_photo(chat_id, photo=_photo(report),
+        await bot.send_message(chat_id, report.text, reply_markup=buttons,
+                               disable_web_page_preview=True)
+        return
+    sent = await bot.send_photo(chat_id, photo=photo(report),
                                 caption=report.text or None, reply_markup=buttons)
     if view == STATUS:
         live.mark(chat_id, sent.message_id)
-    return sent
 
 
 async def send_card(chat_id: int, view: View) -> None:
@@ -235,20 +228,17 @@ async def _show(call: types.CallbackQuery, view: View, theme: str,
         # A text card cannot be edited into a photo, so the chart is sent fresh.
         await _send(chat_id, view, report, buttons)
         return None
+    message_id = call.message.message_id
+    # A window view freezes the card there. Released before the edit, so a
+    # refresh pass that runs meanwhile cannot put Status back over the view.
+    if view != STATUS:
+        live.release(chat_id, message_id)
     # Status tapped twice within one reading draws the identical card, and
     # Telegram refuses an edit that changes nothing: the card is current.
     with suppress(MessageNotModified):
-        await bot.edit_message_media(
-            chat_id=chat_id, message_id=call.message.message_id,
-            media=types.InputMediaPhoto(_photo(report), caption=report.text or None,
-                                        parse_mode="HTML"),
-            reply_markup=buttons,
-        )
-    # Status makes this card live; a window view freezes it on that view.
+        await edit_photo(bot, chat_id, message_id, report, buttons)
     if view == STATUS:
-        live.mark(chat_id, call.message.message_id)
-    else:
-        live.release(chat_id, call.message.message_id)
+        live.mark(chat_id, message_id)
     return None
 
 
@@ -395,7 +385,7 @@ async def _on_alert(alert: Alert) -> None:
         try:
             sent = await bot.send_photo(
                 chat_id=chat_id,
-                photo=uploaded.get(theme) or _photo(card),
+                photo=uploaded.get(theme) or photo(card),
                 caption=card.text or None,
                 reply_markup=alert_buttons(chat_id, theme),
             )
@@ -434,52 +424,14 @@ def _done(t: asyncio.Task):
 # Live card refresh
 # =======================
 
-# Every way Telegram says this card can never be edited again. The bot is not
-# told when a user deletes a message, so a failed edit is how it finds out.
-CARD_GONE = (
-    MessageToEditNotFound, MessageCantBeEdited, MessageIdInvalid, ChatNotFound,
-    BotBlocked, BotKicked, UserDeactivated, CantInitiateConversation,
-)
-
-
 async def _edit_live_card(chat_id: int, message_id: int, theme: str,
                           report: Report, file_id: Optional[str]) -> Optional[str]:
-    """Edit one live card into `report`, silently: an edit never notifies.
-
-    Returns the photo's file_id so the next card of this theme can reuse the
-    upload. Flood control is waited out once; a second 429 skips this chat
-    until the next pass.
-    """
     buttons = card_buttons(chat_id, STATUS, theme=theme,
                            subscribed=subs.is_subscribed(chat_id))
-    for attempt in range(2):
-        try:
-            if report.is_empty:
-                # A photo cannot be edited into the text card, so a quiet
-                # sensor is reported in the caption under the last chart.
-                await bot.edit_message_caption(
-                    chat_id=chat_id, message_id=message_id,
-                    caption=report.text, reply_markup=buttons,
-                )
-                return None
-            edited = await bot.edit_message_media(
-                chat_id=chat_id, message_id=message_id,
-                media=types.InputMediaPhoto(file_id or _photo(report),
-                                            caption=report.text or None,
-                                            parse_mode="HTML"),
-                reply_markup=buttons,
-            )
-            photo = getattr(edited, "photo", None)
-            return photo[-1].file_id if photo else None
-        except MessageNotModified:
-            return None
-        except CARD_GONE as e:
-            raise CardGone(str(e)) from e
-        except RetryAfter as e:
-            if attempt:
-                raise
-            await asyncio.sleep(e.timeout)
-    return None
+    return await edit_live_card(
+        bot, chat_id, message_id, report, buttons, file_id,
+        still_live=lambda: live.is_live(chat_id, message_id),
+    )
 
 
 refresher = LiveCardRefresher(
@@ -548,24 +500,18 @@ async def on_startup(_):
     log.info("[startup] AMQP consumer task created")
 
 
+async def _cancel(task: Optional[asyncio.Task]) -> None:
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 async def on_shutdown(_):
     """aiogram shutdown hook: cancel the live card refresh and the AMQP consumer."""
-    refresh = dp.get("live_card_task")
-    if refresh:
-        refresh.cancel()
-        with suppress(asyncio.CancelledError):
-            await refresh
-
-    task = dp.get("amqp_task")
-    if task:
-        log.info("Cancelling AMQP consumer task...")
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            log.debug("AMQP consumer task cancelled cleanly")
-
-    log.info("[shutdown] AMQP consumer stopped")
+    await _cancel(dp.get("live_card_task"))
+    await _cancel(dp.get("amqp_task"))
+    log.info("[shutdown] live card refresh and AMQP consumer stopped")
 
 
 if __name__ == "__main__":

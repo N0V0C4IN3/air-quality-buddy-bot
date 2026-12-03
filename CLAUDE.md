@@ -71,10 +71,16 @@ drift check on Postgres.
   sent as Status, or tapped into Status - is recorded in `chats.live_card_message_id`,
   and every `LIVE_CARD_REFRESH_SECONDS` (default 300, 0 = off) `live_cards.py` edits it
   into a fresh render. An edit never notifies, which is the point. A window tap freezes
-  the card on that view (`release` only clears it if it is still that message). One
-  render and one upload per theme per pass, as with alerts. Telegram never says a
-  message was deleted, so `bot.CARD_GONE` errors are how a card is forgotten. A quiet
-  sensor cannot turn a photo into the text card, so it goes into the caption instead.
+  the card on that view: it is released *before* the edit, and the refresher re-checks
+  liveness after rendering, so a pass cannot paint Status back over the view. One render
+  and one upload per theme per pass, as with alerts. Telegram never says a message was
+  deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a
+  401 is the bot's token and is not. A quiet sensor cannot turn a photo into the text
+  card, so it goes into the caption instead. `card_edits.py` is the aiogram side
+  (tested against a fake bot); `live_cards.py` decides which card, with no aiogram.
+- **Every upload gets its own copy of the chart.** aiogram's `InputFile` closes the
+  stream it wraps once freed, and one `Report` is shared by every chat of its theme, so
+  `card_edits.photo()` wraps `chart.getvalue()` rather than the `BytesIO` itself.
 - **No `web_app` button outside private chats.** Telegram rejects the whole message, not just the button, so `bot.card_buttons` drops Dashboard for a negative (group/channel) chat id. On an alert that would otherwise mean no alert at all.
 - **Inline button labels are width-budgeted.** Telegram divides a row equally and truncates whatever overflows, so `keyboard_layout.card_rows` (no aiogram import, therefore testable; `markup.py` only translates it) keeps every row to three buttons at most and the tests hold each label to its share of `ROW_BUDGET`. Adding a fourth button to the time-window row re-breaks it.
 - **Callback data is a wire format.** `callbacks.py` owns `<action>:<slug>[:<arg>]` (documented there), deliberately free of any aiogram import so it stays testable. Settings buttons carry the state they set (`theme:<card>:dark`, `sub:<card>:off`), never "toggle": a label on an old card is frozen. Changing a slug orphans every button already on someone's screen, though `bot.button_handler` answers an undecodable one rather than leaving it spinning; Telegram caps the payload at 64 bytes.
@@ -143,8 +149,8 @@ GitHub Issues on this repo, via the `gh` CLI. See `docs/agents/issue-tracker.md`
 
 ### Triage labels
 
-The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+Label strings equal the canonical role names. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root (neither exists yet; they get created when first needed). See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

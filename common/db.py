@@ -413,8 +413,15 @@ class ChatRepository:
         return chat
 
     def get_theme(self, chat_id: str) -> str:
-        chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()
-        return chat.chart_theme if chat else "light"
+        # Only the column it needs: web-api reads this and never migrates, so
+        # selecting the whole row would break on any chats column added by a
+        # migration the other services have not applied yet.
+        theme = (
+            self.session.query(Chat.chart_theme)
+            .filter_by(chat_id=str(chat_id))
+            .scalar()
+        )
+        return theme or "light"
 
     def get_themes(self, chat_ids: Iterable[str]) -> dict[str, str]:
         """Themes for many chats in one round trip.

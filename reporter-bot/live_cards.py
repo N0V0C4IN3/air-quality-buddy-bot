@@ -5,7 +5,7 @@ Editing a message sends no notification, so refreshing the card the user
 already has is the quiet way to show the latest air. Which message is live is
 recorded in `chats.live_card_message_id`; this module owns that record and the
 refresh pass. Like `keyboard_layout` it imports no aiogram - the bot hands in
-`render` and `edit`, and translates Telegram's errors into `CardGone`.
+`render` and `edit`, and card_edits translates Telegram's errors into `CardGone`.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import time
 from typing import Awaitable, Callable, Optional
 
 from common.db import ChatRepository, Database
+
+from reports import Report
 
 log = logging.getLogger("reporter_bot.live_cards")
 
@@ -57,12 +59,14 @@ class LiveCards:
 
 # render(theme) -> Report; edit(chat_id, message_id, theme, report, file_id)
 # -> the file_id of the photo now on the card, or None when no photo was sent.
-Render = Callable[[str], Awaitable[object]]
-Edit = Callable[[int, int, str, object, Optional[str]], Awaitable[Optional[str]]]
+Render = Callable[[str], Awaitable[Report]]
+Edit = Callable[[int, int, str, Report, Optional[str]], Awaitable[Optional[str]]]
+# chat ids -> theme for every one of them (Subscriptions.themes)
+Themes = Callable[[list[int]], dict[int, str]]
 
 
 class LiveCardRefresher:
-    def __init__(self, cards: LiveCards, themes: Callable[[list[int]], dict],
+    def __init__(self, cards: LiveCards, themes: Themes,
                  render: Render, edit: Edit, *,
                  pause: float = EDIT_PAUSE_SECONDS) -> None:
         self._cards = cards
@@ -72,8 +76,8 @@ class LiveCardRefresher:
         self._pause = pause
 
     async def refresh_once(self) -> int:
-        """Edit every live card into a fresh status render. Returns how many
-        cards were edited.
+        """Bring every live card up to date. Returns how many were brought up
+        to date, which includes a card that already was.
 
         One render per theme and one upload per theme: the first edit uploads
         the PNG and every other card of that theme reuses the returned file_id.
@@ -82,17 +86,18 @@ class LiveCardRefresher:
         if not live:
             return 0
         theme_by_chat = self._themes(list(live))
-        reports: dict[str, object] = {}
+        reports: dict[str, Report] = {}
         uploaded: dict[str, str] = {}
         edited = 0
 
         for chat_id, message_id in live.items():
-            # A tap may have moved the card off Status since the pass began.
-            if not self._cards.is_live(chat_id, message_id):
-                continue
-            theme = theme_by_chat.get(chat_id, "light")
+            theme = theme_by_chat[chat_id]
             if theme not in reports:
                 reports[theme] = await self._render(theme)
+            # Checked after the render, which waits on the render pool behind
+            # any tap: a tap that moved the card off Status meanwhile wins.
+            if not self._cards.is_live(chat_id, message_id):
+                continue
             try:
                 file_id = await self._edit(chat_id, message_id, theme,
                                            reports[theme], uploaded.get(theme))
@@ -120,7 +125,7 @@ class LiveCardRefresher:
             try:
                 edited = await self.refresh_once()
                 if edited:
-                    log.info("Refreshed %d live card(s)", edited)
+                    log.info("%d live card(s) up to date", edited)
             except asyncio.CancelledError:
                 raise
             except Exception:
