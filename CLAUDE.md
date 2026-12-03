@@ -75,10 +75,12 @@ drift check on Postgres.
   check and edit each run under `LiveCards.lock(chat_id)`, so they take turns: without
   it a refresh that checked first could put Status back over a window view. A window
   view is released before its edit and Status marked after, so a failed edit - even one
-  that landed but lost its reply - never leaves a window view live. The refresher waits out a 429 *outside* the lock, then checks
-  again, and reads each chat's theme under the lock, so a theme tap mid-pass is not
-  drawn over. One render and one upload per theme per pass, as with alerts. Telegram never says a message was
-  deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a
+  that landed but lost its reply - never leaves a window view live. The refresher holds
+  the lock only for its check and its edit, capped at `EDIT_TIMEOUT_SECONDS`: it renders
+  and waits out a 429 *outside* it, so a tap never queues behind the render pool. It
+  re-reads the chat's theme under the lock and renders again if a theme tap changed it.
+  One render and one upload per theme per pass, as with alerts. Telegram never says a
+  message was deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a
   401 is the bot's token and is not. A quiet sensor cannot turn a photo into the text
   card, so it goes into the caption instead. `card_edits.py` is the aiogram side and
   only translates Telegram's answers into `CardGone` / `FloodWait` (tested against a fake

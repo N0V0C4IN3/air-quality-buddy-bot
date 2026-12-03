@@ -24,6 +24,10 @@ log = logging.getLogger("reporter_bot.live_cards")
 # Telegram allows about 30 messages a second across the bot; a pause between
 # edits keeps a refresh pass well under that however many chats are live.
 EDIT_PAUSE_SECONDS = 0.05
+# A refresh edits while holding the chat's lock, so a tap on that card waits
+# for it; a slow Telegram must not stretch that wait without end. A timed-out
+# card is tried again next pass.
+EDIT_TIMEOUT_SECONDS = 15
 
 
 class CardGone(Exception):
@@ -110,12 +114,14 @@ class LiveCardRefresher:
     def __init__(self, cards: LiveCards, theme: Theme,
                  render: Render, edit: Edit, *,
                  pause: float = EDIT_PAUSE_SECONDS,
+                 edit_timeout: float = EDIT_TIMEOUT_SECONDS,
                  sleep: Sleep = asyncio.sleep) -> None:
         self._cards = cards
         self._theme = theme
         self._render = render
         self._edit = edit
         self._pause = pause
+        self._edit_timeout = edit_timeout
         self._sleep = sleep
 
     async def refresh_once(self) -> int:
@@ -162,18 +168,29 @@ class LiveCardRefresher:
 
     async def _edit_if_live(self, chat_id: int, message_id: int,
                             reports: dict[str, Report], uploaded: dict[str, str]) -> bool:
-        async with self._cards.lock(chat_id):
-            # Read under the lock, so a tap's edit and its record are either
-            # both before this or both after it.
-            if not self._cards.is_live(chat_id, message_id):
-                return False
-            # Read per card, not once per pass: a theme tap during the pass
-            # must not be drawn over in the old theme.
-            theme = self._theme(chat_id)
+        # Read per card, not once per pass: a theme tap during the pass must
+        # not be drawn over in the old theme.
+        theme = self._theme(chat_id)
+        while True:
             if theme not in reports:
+                # Outside the lock: a render waits on the shared pool, and a
+                # tap on this card must not wait behind it.
                 reports[theme] = await self._render(theme)
-            file_id = await self._edit(chat_id, message_id, theme,
-                                       reports[theme], uploaded.get(theme))
+            async with self._cards.lock(chat_id):
+                # Read under the lock, so a tap's edit and its record are
+                # either both before this or both after it.
+                if not self._cards.is_live(chat_id, message_id):
+                    return False
+                current = self._theme(chat_id)
+                if current == theme:
+                    file_id = await asyncio.wait_for(
+                        self._edit(chat_id, message_id, theme,
+                                   reports[theme], uploaded.get(theme)),
+                        self._edit_timeout,
+                    )
+                    break
+            # The theme was switched while rendering: draw the new one.
+            theme = current
         if file_id:
             uploaded.setdefault(theme, file_id)
         return True

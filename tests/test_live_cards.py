@@ -313,6 +313,65 @@ def test_a_tap_waits_for_a_refresh_edit_in_flight(cards):
     assert cards.all() == {}
 
 
+def test_a_tap_does_not_wait_for_a_refresh_render(cards):
+    """A render queues on the shared pool; only the edit holds the lock."""
+    cards.mark(1, 10)
+    tg = FakeTelegram()
+
+    async def scenario():
+        rendering = asyncio.Event()
+        finish_render = asyncio.Event()
+
+        async def slow_render(theme):
+            rendering.set()
+            await finish_render.wait()
+            return f"report:{theme}"
+
+        r = LiveCardRefresher(cards, lambda cid: "light", slow_render, tg.edit, pause=0)
+        refresh = asyncio.create_task(r.refresh_once())
+        await rendering.wait()
+        # The tap goes through while the refresh is still rendering.
+        await asyncio.wait_for(cards.show(1, 10, status=False, edit=no_edit), 1)
+        finish_render.set()
+        return await refresh
+
+    assert asyncio.run(scenario()) == 0
+    assert tg.edits == []
+
+
+def test_a_theme_switched_during_the_render_is_rendered_and_drawn(cards):
+    cards.mark(1, 10)
+    themes = {1: "light"}
+    tg = FakeTelegram()
+
+    async def render_then_switch(theme):
+        themes[1] = "dark"                       # tapped while the Pi draws
+        return await tg.render(theme)
+
+    r = LiveCardRefresher(cards, lambda cid: themes[cid], render_then_switch,
+                          tg.edit, pause=0)
+    assert asyncio.run(r.refresh_once()) == 1
+    assert tg.renders == ["light", "dark"]
+    assert [(c, theme) for c, _, theme, *_ in tg.edits] == [(1, "dark")]
+
+
+def test_an_edit_that_hangs_is_given_up_and_the_card_kept(cards):
+    """A tap waits on the refresh's edit, so the edit cannot take forever."""
+    cards.mark(1, 10)
+    cards.mark(2, 20)
+    tg = FakeTelegram()
+
+    async def hangs_on_chat_1(chat_id, *args):
+        if chat_id == 1:
+            await asyncio.Event().wait()
+        return await tg.edit(chat_id, *args)
+
+    r = LiveCardRefresher(cards, lambda cid: "light", tg.render, hangs_on_chat_1,
+                          pause=0, edit_timeout=0.05)
+    assert asyncio.run(r.refresh_once()) == 1
+    assert cards.all() == {1: 10, 2: 20}
+
+
 def test_a_tap_records_what_its_edit_put_on_the_card(cards):
     asyncio.run(cards.show(1, 10, status=True, edit=no_edit))
     assert cards.all() == {1: 10}
