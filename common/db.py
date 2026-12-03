@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     create_engine, String, Float, DateTime, BigInteger, Boolean, Integer,
-    case, cast, func,
+    case, cast, func, insert,
 )
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Mapped, mapped_column
 
@@ -49,6 +49,11 @@ class Chat(Base):
     # rendered to a stored per-chat preference: "light" or "dark".
     chart_theme: Mapped[str] = mapped_column(
         String(16), nullable=False, default="light", server_default="light"
+    )
+    # The chat's live card: the latest status card, which reporter-bot edits in
+    # place as readings arrive. Null when there is none to keep current.
+    live_card_message_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
     )
 
 # ---------- Database / Unit of Work ----------
@@ -408,8 +413,15 @@ class ChatRepository:
         return chat
 
     def get_theme(self, chat_id: str) -> str:
-        chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()
-        return chat.chart_theme if chat else "light"
+        # Only the column it needs: web-api reads this and never migrates, so
+        # selecting the whole row would break on any chats column added by a
+        # migration the other services have not applied yet.
+        theme = (
+            self.session.query(Chat.chart_theme)
+            .filter_by(chat_id=str(chat_id))
+            .scalar()
+        )
+        return theme or "light"
 
     def get_themes(self, chat_ids: Iterable[str]) -> dict[str, str]:
         """Themes for many chats in one round trip.
@@ -430,11 +442,51 @@ class ChatRepository:
             found.update({cid: theme for cid, theme in rows})
         return found
 
-    def set_theme(self, chat_id: str, theme: str) -> Chat:
+    def set_theme(self, chat_id: str, theme: str) -> None:
+        """Does not commit; the owning `Database.session()` block does.
+
+        Touches only its own column, like `get_theme`: web-api writes this and
+        never migrates, so loading the whole row would fail on a chats column
+        a migration it has not seen yet added.
+        """
+        updated = (
+            self.session.query(Chat)
+            .filter_by(chat_id=str(chat_id))
+            .update({Chat.chart_theme: theme})
+        )
+        if not updated:
+            self.session.execute(
+                insert(Chat).values(chat_id=str(chat_id), is_subscribed=False,
+                                    chart_theme=theme)
+            )
+
+    def set_live_card(self, chat_id: str, message_id: int) -> None:
         """Does not commit; the owning `Database.session()` block does."""
-        chat = self._get_or_create(chat_id)
-        chat.chart_theme = theme
-        return chat
+        self._get_or_create(chat_id).live_card_message_id = message_id
+
+    def release_live_card(self, chat_id: str, message_id: int) -> None:
+        """Clear the live card, but only if it is still `message_id`: a newer
+        card made live meanwhile must not be forgotten along with the old one."""
+        (
+            self.session.query(Chat)
+            .filter_by(chat_id=str(chat_id), live_card_message_id=message_id)
+            .update({Chat.live_card_message_id: None})
+        )
+
+    def get_live_card(self, chat_id: str) -> Optional[int]:
+        return (
+            self.session.query(Chat.live_card_message_id)
+            .filter_by(chat_id=str(chat_id))
+            .scalar()
+        )
+
+    def get_live_cards(self) -> dict[str, int]:
+        rows = (
+            self.session.query(Chat.chat_id, Chat.live_card_message_id)
+            .filter(Chat.live_card_message_id.isnot(None))
+            .all()
+        )
+        return {cid: mid for cid, mid in rows}
 
     def _get_or_create(self, chat_id: str) -> Chat:
         chat = self.session.query(Chat).filter_by(chat_id=str(chat_id)).first()

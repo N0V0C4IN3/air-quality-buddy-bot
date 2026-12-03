@@ -56,6 +56,25 @@ def _https_url(name: str) -> str:
     return url
 
 
+# Faster than this and a Pi re-renders the status card more often than the
+# sensor can have anything new to say.
+MIN_LIVE_CARD_REFRESH_SECONDS = 60
+
+
+def _live_card_refresh(name: str) -> int:
+    """Seconds between live card refreshes; 0 turns them off."""
+    raw = os.getenv(name, "300")
+    try:
+        seconds = int(raw)
+    except ValueError as e:
+        raise ConfigError(f"{name}={raw!r} is not a whole number of seconds") from e
+    if seconds != 0 and seconds < MIN_LIVE_CARD_REFRESH_SECONDS:
+        raise ConfigError(
+            f"{name}={seconds} must be 0 (off) or at least {MIN_LIVE_CARD_REFRESH_SECONDS}"
+        )
+    return seconds
+
+
 def _routing_keys() -> list[str]:
     raw = os.getenv("AQ_ROUTING_KEYS")
     if not raw:
@@ -81,6 +100,10 @@ class Settings:
 
     # how often the reader is expected to write; drives the stale-sensor card
     reading_interval_seconds: int
+
+    # how often the live card (each chat's latest status card) is edited in
+    # place; 0 turns the refresh off
+    live_card_refresh_seconds: int
 
     # alerting
     enable_alerts: bool
@@ -114,6 +137,7 @@ class Settings:
             timezone_name=getattr(tz, "key", str(tz)),
             thresholds=Thresholds.from_env(),
             reading_interval_seconds=max(1, int(os.getenv("READ_INTERVAL_SECONDS", "300"))),
+            live_card_refresh_seconds=_live_card_refresh("LIVE_CARD_REFRESH_SECONDS"),
             enable_alerts=_bool("ENABLE_ALERTS", True),
             alert_cooldown_seconds=int(os.getenv("ALERT_COOLDOWN_SECONDS", "1800")),
             dashboard_url=_https_url("DASHBOARD_URL"),

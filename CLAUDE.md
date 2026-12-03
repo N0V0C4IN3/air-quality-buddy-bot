@@ -67,6 +67,27 @@ drift check on Postgres.
   into that view. Until 2026-11 alert taps opened a new card (`n:`) so the alert stayed in
   the chat; `n:` is no longer sent but is still decoded for alerts already on screens.
   Theme and subscribe taps on an alert only redraw its buttons - it cannot be re-rendered.
+- **The live card is edited silently on a timer.** Each chat's latest status card -
+  sent as Status, or tapped into Status - is recorded in `chats.live_card_message_id`,
+  and every `LIVE_CARD_REFRESH_SECONDS` (default 300, 0 = off) `live_cards.py` edits it
+  into a fresh render. An edit never notifies, which is the point. A window tap freezes
+  the card on that view. A tap's edit and its record (`LiveCards.show`) and a refresh's
+  check and edit each run under `LiveCards.lock(chat_id)`, so they take turns: without
+  it a refresh that checked first could put Status back over a window view. A window
+  view is released before its edit and Status marked after, so a failed edit - even one
+  that landed but lost its reply - never leaves a window view live. The refresher holds
+  the lock only for its check and its edit, capped at `EDIT_TIMEOUT_SECONDS`: it renders
+  and waits out a 429 *outside* it, so a tap never queues behind the render pool. It
+  re-reads the chat's theme under the lock and renders again if a theme tap changed it.
+  One render and one upload per theme per pass, as with alerts. Telegram never says a
+  message was deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a
+  401 is the bot's token and is not. A quiet sensor cannot turn a photo into the text
+  card, so it goes into the caption instead. `card_edits.py` is the aiogram side and
+  only translates Telegram's answers into `CardGone` / `FloodWait` (tested against a fake
+  bot); `live_cards.py` decides which card and when to retry, with no aiogram.
+- **Every upload gets its own copy of the chart.** aiogram's `InputFile` closes the
+  stream it wraps once freed, and one `Report` is shared by every chat of its theme, so
+  `card_edits.photo()` wraps `chart.getvalue()` rather than the `BytesIO` itself.
 - **No `web_app` button outside private chats.** Telegram rejects the whole message, not just the button, so `bot.card_buttons` drops Dashboard for a negative (group/channel) chat id. On an alert that would otherwise mean no alert at all.
 - **Inline button labels are width-budgeted.** Telegram divides a row equally and truncates whatever overflows, so `keyboard_layout.card_rows` (no aiogram import, therefore testable; `markup.py` only translates it) keeps every row to three buttons at most and the tests hold each label to its share of `ROW_BUDGET`. Adding a fourth button to the time-window row re-breaks it.
 - **Callback data is a wire format.** `callbacks.py` owns `<action>:<slug>[:<arg>]` (documented there), deliberately free of any aiogram import so it stays testable. Settings buttons carry the state they set (`theme:<card>:dark`, `sub:<card>:off`), never "toggle": a label on an old card is frozen. Changing a slug orphans every button already on someone's screen, though `bot.button_handler` answers an undecodable one rather than leaving it spinning; Telegram caps the payload at 64 bytes.
@@ -126,3 +147,17 @@ drift check on Postgres.
   plain-http URL, and that failure would take down every chart card, not just the button —
   so `reporter-bot/config.py` rejects it at boot and an unset value simply hides the button.
 - **Config is parsed once, at boot.** Each service's `Settings.load()` reads its whole environment and raises `ConfigError` on a missing required value. Don't reach for `os.getenv` elsewhere — add the field to `Settings`.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on this repo, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Label strings equal the canonical role names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
