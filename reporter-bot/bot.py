@@ -229,15 +229,16 @@ async def _show(call: types.CallbackQuery, view: View, theme: str,
         await _send(chat_id, view, report, buttons)
         return None
     message_id = call.message.message_id
-    # Under the chat's lock, so a refresh cannot edit between this edit and
-    # its record. Status makes the card live; a window view freezes it there.
-    # A failed edit records nothing: the card still shows what it did.
-    async with live.lock(chat_id):
+
+    async def edit() -> None:
         # Status tapped twice within one reading draws the identical card, and
         # Telegram refuses an edit that changes nothing: the card is current.
         with suppress(MessageNotModified):
             await edit_photo(bot, chat_id, message_id, report, buttons)
-        live.shown(chat_id, message_id, status=view == STATUS)
+
+    # Status makes the card live; a window view freezes it there. One step
+    # against the refresh pass, under the chat's lock.
+    await live.show(chat_id, message_id, status=view == STATUS, edit=edit)
     return None
 
 

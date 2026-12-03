@@ -95,6 +95,10 @@ async def no_wait(seconds):
     return None
 
 
+async def no_edit():
+    return None
+
+
 def refresher(cards, tg, themes=None, edit=None, sleep=no_wait):
     themes = themes if themes is not None else {}
     return LiveCardRefresher(
@@ -239,7 +243,8 @@ def test_a_card_tapped_off_status_during_the_wait_is_left_alone(cards):
         raise FloodWait(1)
 
     async def tap_during_wait(seconds):
-        cards.shown(1, 10, status=False)
+        # A real tap takes the lock: it times out if the wait holds it.
+        await asyncio.wait_for(cards.show(1, 10, status=False, edit=no_edit), 1)
 
     r = refresher(cards, tg, edit=flooded, sleep=tap_during_wait)
     assert asyncio.run(r.refresh_once()) == 0
@@ -258,13 +263,11 @@ def test_a_refresh_waits_for_a_tap_to_record_what_it_showed(cards):
         tap_editing = asyncio.Event()
         finish_tap = asyncio.Event()
 
-        async def tap_window_view():
-            async with cards.lock(1):
-                tap_editing.set()
-                await finish_tap.wait()          # the tap's edit is in flight
-                cards.shown(1, 10, status=False)
+        async def tap_edit():
+            tap_editing.set()
+            await finish_tap.wait()              # the tap's edit is in flight
 
-        tap = asyncio.create_task(tap_window_view())
+        tap = asyncio.create_task(cards.show(1, 10, status=False, edit=tap_edit))
         await tap_editing.wait()
         refresh = asyncio.create_task(refresher(cards, tg).refresh_once())
         await asyncio.sleep(0)
@@ -297,12 +300,10 @@ def test_a_tap_waits_for_a_refresh_edit_in_flight(cards):
         refresh = asyncio.create_task(r.refresh_once())
         await editing.wait()
 
-        async def tap_window_view():
-            async with cards.lock(1):
-                order.append("tap")
-                cards.shown(1, 10, status=False)
+        async def tap_edit():
+            order.append("tap")
 
-        tap = asyncio.create_task(tap_window_view())
+        tap = asyncio.create_task(cards.show(1, 10, status=False, edit=tap_edit))
         await asyncio.sleep(0)
         finish_edit.set()
         await asyncio.gather(refresh, tap)
@@ -312,11 +313,31 @@ def test_a_tap_waits_for_a_refresh_edit_in_flight(cards):
     assert cards.all() == {}
 
 
-def test_shown_records_what_an_edit_put_on_the_card(cards):
-    cards.shown(1, 10, status=True)
+def test_a_tap_records_what_its_edit_put_on_the_card(cards):
+    asyncio.run(cards.show(1, 10, status=True, edit=no_edit))
     assert cards.all() == {1: 10}
-    cards.shown(1, 10, status=False)
+    asyncio.run(cards.show(1, 10, status=False, edit=no_edit))
     assert cards.all() == {}
+
+
+async def failed_edit():
+    raise TimeoutError("reply lost; the edit may have landed")
+
+
+def test_a_failed_window_edit_still_freezes_the_card(cards):
+    """The edit may have reached Telegram: a refresh must not draw over it."""
+    cards.mark(1, 10)
+    with pytest.raises(TimeoutError):
+        asyncio.run(cards.show(1, 10, status=False, edit=failed_edit))
+    assert cards.all() == {}
+
+
+def test_a_failed_status_edit_does_not_make_the_card_live(cards):
+    """The card most likely still shows a window view."""
+    cards.mark(1, 20)
+    with pytest.raises(TimeoutError):
+        asyncio.run(cards.show(1, 10, status=True, edit=failed_edit))
+    assert cards.all() == {1: 20}
 
 
 def test_run_keeps_going_after_a_failed_pass(cards):

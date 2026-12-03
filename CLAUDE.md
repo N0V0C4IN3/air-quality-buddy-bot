@@ -71,10 +71,11 @@ drift check on Postgres.
   sent as Status, or tapped into Status - is recorded in `chats.live_card_message_id`,
   and every `LIVE_CARD_REFRESH_SECONDS` (default 300, 0 = off) `live_cards.py` edits it
   into a fresh render. An edit never notifies, which is the point. A window tap freezes
-  the card on that view. A tap's edit and its record (`LiveCards.shown`) and a refresh's
+  the card on that view. A tap's edit and its record (`LiveCards.show`) and a refresh's
   check and edit each run under `LiveCards.lock(chat_id)`, so they take turns: without
-  it a refresh that checked first could put Status back over a window view. A failed
-  edit records nothing. The refresher waits out a 429 *outside* the lock, then checks
+  it a refresh that checked first could put Status back over a window view. A window
+  view is released before its edit and Status marked after, so a failed edit - even one
+  that landed but lost its reply - never leaves a window view live. The refresher waits out a 429 *outside* the lock, then checks
   again, and reads each chat's theme under the lock, so a theme tap mid-pass is not
   drawn over. One render and one upload per theme per pass, as with alerts. Telegram never says a message was
   deleted, so `card_edits.CARD_GONE` errors (and any 403) are how a card is forgotten; a

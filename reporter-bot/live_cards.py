@@ -42,12 +42,12 @@ class FloodWait(Exception):
 
 class LiveCards:
     """Which message in each chat is the live card, and the per-chat lock
-    that makes an edit and the record of what it showed one step.
+    that makes an edit and the record of what it shows one step.
 
-    A tap edits a card and then records whether it now shows Status; a
-    refresh checks the record and then edits. Without the lock the two
-    interleave - a refresh that checked before a window tap could land its
-    Status edit after it, leaving Status on a card no longer refreshed.
+    A tap edits a card and records whether it now shows Status; a refresh
+    checks the record and then edits. Without the lock the two interleave -
+    a refresh that checked before a window tap could land its Status edit
+    after it, leaving Status on a card no longer refreshed.
     """
 
     def __init__(self, db: Database) -> None:
@@ -55,16 +55,26 @@ class LiveCards:
         self._locks: dict[int, asyncio.Lock] = {}
 
     def lock(self, chat_id: int) -> asyncio.Lock:
-        """Hold this around an edit of a chat's card and recording its view."""
+        """Held around an edit of a chat's card and the record of its view."""
         return self._locks.setdefault(chat_id, asyncio.Lock())
 
-    def shown(self, chat_id: int, message_id: int, *, status: bool) -> None:
-        """Record what an edit just put on this card: Status makes it live,
-        any other view freezes it there."""
-        if status:
-            self.mark(chat_id, message_id)
-        else:
-            self.release(chat_id, message_id)
+    async def show(self, chat_id: int, message_id: int, *, status: bool,
+                   edit: Callable[[], Awaitable[object]]) -> None:
+        """Run a tap's `edit` of this card and record what it shows, as one
+        step against the refresher.
+
+        Each record errs towards leaving the user's view alone when the edit
+        fails: a window view is released *before* its edit, because an edit
+        that lands but whose reply is lost raises all the same and must not
+        leave the card live to be drawn over; Status is marked only *after*
+        its edit, so a failed one does not make a window view live.
+        """
+        async with self.lock(chat_id):
+            if not status:
+                self.release(chat_id, message_id)
+            await edit()
+            if status:
+                self.mark(chat_id, message_id)
 
     def mark(self, chat_id: int, message_id: int) -> None:
         """Make this message the chat's live card, replacing any earlier one."""
